@@ -1,0 +1,76 @@
+name: Panic Monitor
+
+on:
+  schedule:
+    - cron: '0 1 * * 1-5'
+    - cron: '30 6 * * 1-5'
+    - cron: '30 7 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      command:
+        description: '命令'
+        required: true
+        default: 'update'
+        type: choice
+        options:
+          - update
+          - simulate
+          - backtest
+          - all
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run command
+        env:
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          TZ: Asia/Shanghai
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CMD="${{ github.event.inputs.command }}"
+          else
+            HOUR=$(TZ=Asia/Shanghai date +%H)
+            MIN=$(TZ=Asia/Shanghai date +%M)
+            if [ "$HOUR$MIN" = "0900" ]; then
+              CMD="simulate --session 盘前"
+            elif [ "$HOUR$MIN" = "1000" ]; then
+              CMD="simulate --session 开盘"
+            elif [ "$HOUR$MIN" = "1430" ]; then
+              CMD="simulate --intraday"
+            elif [ "$HOUR$MIN" = "1530" ]; then
+              CMD="all"
+            else
+              CMD="update"
+            fi
+          fi
+          python main.py $CMD
+
+      - name: Commit data updates
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add data/*.json data/sector_daily/*.csv 2>/dev/null || true
+          if git diff --staged --quiet; then
+            echo "No data changes"
+          else
+            git commit -m "Data update $(TZ=Asia/Shanghai date +%Y-%m-%d_%H:%M)"
+            git pull --rebase
+            git push
+          fi
